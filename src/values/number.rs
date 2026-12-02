@@ -33,8 +33,11 @@ impl NumericRange {
     }
   }
 
-  /// Clamps the value to the valid range.
+  /// Censors `NaN` to zero and clamps the value to the valid range.
   pub fn clamp(&self, value: f32) -> f32 {
+    if value.is_nan() {
+      return 0.0;
+    }
     match self {
       NumericRange::All => value,
       NumericRange::NonNegative => value.max(0.0),
@@ -125,6 +128,9 @@ impl ToCss for CSSNumber {
     W: std::fmt::Write,
   {
     let number = *self;
+    if number.is_nan() {
+      return dest.write_str(if dest.in_calc { "NaN" } else { "0" });
+    }
     if number != 0.0 && number.abs() < 1.0 {
       let mut s = String::new();
       cssparser::ToCss::to_css(self, &mut s)?;

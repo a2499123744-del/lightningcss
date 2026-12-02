@@ -419,6 +419,9 @@ impl<
       MathFunctionName::Min => {
         let mut args = input
           .parse_nested_block(|input| input.parse_comma_separated(|input| Calc::parse_sum(input, parse_ident)))?;
+        if let Some(nan) = Self::propagate_nan_args(&args) {
+          return Ok(nan);
+        }
         let mut reduced = Calc::reduce_args(&mut args, std::cmp::Ordering::Less);
         if reduced.len() == 1 {
           return Ok(reduced.remove(0));
@@ -428,6 +431,9 @@ impl<
       MathFunctionName::Max => {
         let mut args = input
           .parse_nested_block(|input| input.parse_comma_separated(|input| Calc::parse_sum(input, parse_ident)))?;
+        if let Some(nan) = Self::propagate_nan_args(&args) {
+          return Ok(nan);
+        }
         let mut reduced = Calc::reduce_args(&mut args, std::cmp::Ordering::Greater);
         if reduced.len() == 1 {
           return Ok(reduced.remove(0));
@@ -435,14 +441,20 @@ impl<
         Ok(Calc::Function(Box::new(MathFunction::Max(reduced))))
       }
       MathFunctionName::Clamp => {
-        let (mut min, mut center, mut max) = input.parse_nested_block(|input| {
-          let min = Some(Calc::parse_sum(input, parse_ident)?);
+        let (min_val, mut center, max_val) = input.parse_nested_block(|input| {
+          let min = Calc::parse_sum(input, parse_ident)?;
           input.expect_comma()?;
           let center: Calc<V> = Calc::parse_sum(input, parse_ident)?;
           input.expect_comma()?;
-          let max = Some(Calc::parse_sum(input, parse_ident)?);
+          let max = Calc::parse_sum(input, parse_ident)?;
           Ok((min, center, max))
         })?;
+
+        if let Some(nan) = Self::propagate_nan_args([&min_val, &center, &max_val]) {
+          return Ok(nan);
+        }
+
+        let (mut min, mut max) = (Some(min_val), Some(max_val));
 
         // According to the spec, the minimum should "win" over the maximum if they are in the wrong order.
         let cmp = match (&max, &center) {
@@ -550,6 +562,9 @@ impl<
       }),
       MathFunctionName::Abs => input.parse_nested_block(|input| {
         let v: Calc<V> = Self::parse_sum(input, parse_ident)?;
+        if v.is_nan() {
+          return Ok(v);
+        }
         Self::apply_map(&v, f32::abs).map_or_else(|| Ok(Calc::Function(Box::new(MathFunction::Abs(v)))), |v| Ok(v))
       }),
       MathFunctionName::Sign => {
@@ -557,10 +572,13 @@ impl<
           let v: Calc<V> = Self::parse_sum(input, parse_ident)?;
           match &v {
             Calc::Number(n) => return Ok(Calc::Number(n.sign())),
-            Calc::Value(v) => {
+            Calc::Value(val) => {
+              if v.is_nan() {
+                return Ok(Calc::Number(f32::NAN));
+              }
               // First map so we ignore percentages, which must be resolved to their
               // computed value in order to determine the sign.
-              if let Some(v) = v.try_map(|s| s.sign()) {
+              if let Some(v) = val.try_map(|s| s.sign()) {
                 // sign() always resolves to a number.
                 return Ok(Calc::Number(v.try_sign().unwrap()));
               }
@@ -589,12 +607,20 @@ impl<
           match *input.next()? {
             Token::Delim('+') => {
               let next = Calc::parse_product(input, parse_ident)?;
-              cur = cur.add(next).map_err(|_| input.new_custom_error(ParserError::InvalidValue))?;
+              if let Some(nan) = Self::propagate_nan_args([&cur, &next]) {
+                cur = nan;
+              } else {
+                cur = cur.add(next).map_err(|_| input.new_custom_error(ParserError::InvalidValue))?;
+              }
             }
             Token::Delim('-') => {
               let mut rhs = Calc::parse_product(input, parse_ident)?;
               rhs = rhs * -1.0;
-              cur = cur.add(rhs).map_err(|_| input.new_custom_error(ParserError::InvalidValue))?;
+              if let Some(nan) = Self::propagate_nan_args([&cur, &rhs]) {
+                cur = nan;
+              } else {
+                cur = cur.add(rhs).map_err(|_| input.new_custom_error(ParserError::InvalidValue))?;
+              }
             }
             ref t => {
               let t = t.clone();
@@ -623,10 +649,9 @@ impl<
           // At least one of the operands must be a number.
           let rhs = Self::parse_value(input, parse_ident)?;
           if let Calc::Number(val) = rhs {
-            node = node * val;
+            node = Self::mul_number(node, val);
           } else if let Calc::Number(val) = node {
-            node = rhs;
-            node = node * val;
+            node = Self::mul_number(rhs, val);
           } else {
             return Err(input.new_unexpected_token_error(Token::Delim('*')));
           }
@@ -635,7 +660,7 @@ impl<
           let rhs = Self::parse_value(input, parse_ident)?;
           if let Calc::Number(val) = rhs {
             if val != 0.0 {
-              node = node * (1.0 / val);
+              node = Self::mul_number(node, 1.0 / val);
               continue;
             }
           }
@@ -764,7 +789,13 @@ impl<
     input.expect_comma()?;
     let b: Calc<V> = Calc::parse_sum(input, parse_ident)?;
 
-    Ok(Self::apply_op(&a, &b, op).unwrap_or_else(|| Calc::Function(Box::new(fallback(a, b)))))
+    if let Some(res) = Self::apply_op(&a, &b, op) {
+      return Ok(res);
+    }
+    if let Some(nan) = Self::propagate_nan_args([&a, &b]) {
+      return Ok(nan);
+    }
+    Ok(Calc::Function(Box::new(fallback(a, b))))
   }
 
   fn apply_op<'t, O: FnOnce(f32, f32) -> f32>(a: &Calc<V>, b: &Calc<V>, op: O) -> Option<Self> {
@@ -916,14 +947,22 @@ impl<
       return Ok(Some(args[0].clone()));
     }
 
+    let nan_fallback = || {
+      if !args.iter().any(|a| a.is_infinite_value()) {
+        Self::propagate_nan_args(args)
+      } else {
+        None
+      }
+    };
+
     if args.len() == 2 {
-      return Ok(Self::apply_op(&args[0], &args[1], f32::hypot));
+      return Ok(Self::apply_op(&args[0], &args[1], f32::hypot).or_else(nan_fallback));
     }
 
     let mut iter = args.iter();
     let first = match Self::apply_map(&iter.next().unwrap(), |v| v.powi(2)) {
       Some(v) => v,
-      None => return Ok(None),
+      None => return Ok(nan_fallback()),
     };
     let sum = iter.try_fold(first, |acc, arg| {
       Self::apply_op(&acc, &arg, |a, b| a + b.powi(2)).map_or_else(|| Err(()), |v| Ok(v))
@@ -931,10 +970,124 @@ impl<
 
     let sum = match sum {
       Ok(s) => s,
-      Err(_) => return Ok(None),
+      Err(_) => return Ok(nan_fallback()),
     };
 
-    Ok(Self::apply_map(&sum, f32::sqrt))
+    Ok(Self::apply_map(&sum, f32::sqrt).or_else(nan_fallback))
+  }
+
+  fn is_nan(&self) -> bool {
+    match self {
+      Calc::Value(v) => v.try_sign().map_or(false, |s| s.is_nan()),
+      Calc::Number(n) => n.is_nan(),
+      _ => false,
+    }
+  }
+
+  fn is_infinite_value(&self) -> bool {
+    match self {
+      Calc::Value(v) => {
+        !v.try_sign().map_or(false, |s| s.is_nan())
+          && ((**v).clone() * 0.0).try_sign().map_or(false, |s| s.is_nan())
+      }
+      Calc::Number(n) => n.is_infinite(),
+      _ => false,
+    }
+  }
+
+  fn sample_value(&self) -> Option<V> {
+    match self {
+      Calc::Value(v) => Some((**v).clone()),
+      Calc::Number(_) => None,
+      Calc::Sum(a, b) => {
+        let a = a.sample_value()?;
+        let b = b.sample_value()?;
+        if a.try_map(|v| v).is_some() {
+          Some(a)
+        } else {
+          Some(b)
+        }
+      }
+      Calc::Product(_, v) => v.sample_value(),
+      Calc::Function(f) => match &**f {
+        MathFunction::Calc(c) | MathFunction::Abs(c) => c.sample_value(),
+        MathFunction::Min(args) | MathFunction::Max(args) | MathFunction::Hypot(args) => {
+          let mut iter = args.iter();
+          let mut res = iter.next()?.sample_value()?;
+          for arg in iter {
+            let v = arg.sample_value()?;
+            if res.try_map(|v| v).is_none() && v.try_map(|v| v).is_some() {
+              res = v;
+            }
+          }
+          Some(res)
+        }
+        MathFunction::Clamp(a, b, c) => {
+          let a = a.sample_value()?;
+          let b = b.sample_value()?;
+          let c = c.sample_value()?;
+          if a.try_map(|v| v).is_some() {
+            Some(a)
+          } else if b.try_map(|v| v).is_some() {
+            Some(b)
+          } else {
+            Some(c)
+          }
+        }
+        MathFunction::Round(_, a, b) | MathFunction::Rem(a, b) | MathFunction::Mod(a, b) => {
+          let a = a.sample_value()?;
+          let b = b.sample_value()?;
+          if a.try_map(|v| v).is_some() {
+            Some(a)
+          } else {
+            Some(b)
+          }
+        }
+        MathFunction::Sign(_) => None,
+      },
+    }
+  }
+
+  fn propagate_nan_args<'a, I>(args: I) -> Option<Self>
+  where
+    I: IntoIterator<Item = &'a Self> + Clone,
+    V: 'a,
+  {
+    if args.clone().into_iter().any(|arg| matches!(arg, Calc::Number(n) if n.is_nan()))
+      && args.clone().into_iter().all(|arg| matches!(arg, Calc::Number(_)))
+    {
+      return Some(Calc::Number(f32::NAN));
+    }
+
+    if args
+      .clone()
+      .into_iter()
+      .any(|arg| matches!(arg, Calc::Value(_)) && arg.is_nan())
+    {
+      let mut iter = args.into_iter();
+      let mut res = iter.next()?.sample_value()?;
+      for arg in iter {
+        let v = arg.sample_value()?;
+        if res.try_map(|v| v).is_none() && v.try_map(|v| v).is_some() {
+          res = v;
+        }
+      }
+      return Some(Calc::Value(Box::new(res * f32::NAN)));
+    }
+
+    None
+  }
+
+  fn mul_number(node: Self, val: f32) -> Self {
+    let res = node * val;
+    if val.is_nan() || matches!(&res, Calc::Product(num, _) if num.is_nan()) {
+      if !matches!(res, Calc::Value(_) | Calc::Number(_)) {
+        if let Some(sample) = res.sample_value() {
+          return Calc::Value(Box::new(sample * f32::NAN));
+        }
+      }
+    }
+    res
   }
 }
 

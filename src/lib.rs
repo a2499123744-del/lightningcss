@@ -9140,6 +9140,224 @@ mod tests {
   }
 
   #[test]
+  fn test_calc_nan() {
+    use crate::values::angle::Angle;
+    use crate::values::length::{Length, LengthPercentage};
+    use crate::values::number::CSSNumber;
+    use crate::values::percentage::Percentage;
+    use crate::values::time::Time;
+
+    // Issue #1405: top-level NaN calculations censor to zero.
+    minify_test(".a { margin-left: calc(NaN * 1px) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: calc(nan * 1px) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: calc(NAN * 1px) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: calc(-1 * NaN * 1px) }", ".a{margin-left:0}");
+    minify_test(".a { width: calc(NaN * 1px) }", ".a{width:0}");
+    test(
+      indoc! {r#"
+        .a {
+          margin-left: calc(NaN * 1px);
+        }
+      "#},
+      indoc! {r#"
+        .a {
+          margin-left: 0;
+        }
+      "#},
+    );
+    minify_test(
+      "@media (min-width: calc(NaN * 1px)) { .a { color: red } }",
+      "@media (width>=0){.a{color:red}}",
+    );
+    prefix_test(
+      "@media (min-width: calc(NaN * 1px)) { .a { color: red } }",
+      indoc! {r#"
+        @media (min-width: 0) {
+          .a {
+            color: red;
+          }
+        }
+      "#},
+      Browsers {
+        chrome: Some(95 << 16),
+        ..Browsers::default()
+      },
+    );
+    minify_test(
+      "@container (min-width: calc(NaN * 1px)) { .a { color: red } }",
+      "@container (width>=0){.a{color:red}}",
+    );
+
+    // Direct value type parsing and non-negative ranges across all calc-capable types.
+    assert_eq!(Length::parse_string("calc(NaN * 1px)").unwrap(), Length::px(0.0));
+    assert_eq!(CSSNumber::parse_string("calc(NaN)").unwrap(), 0.0);
+    assert_eq!(Percentage::parse_string("calc(NaN * 1%)").unwrap(), Percentage(0.0));
+    assert_eq!(Angle::parse_string("calc(NaN * 1deg)").unwrap(), Angle::Deg(0.0));
+    assert_eq!(Time::parse_string("calc(NaN * 1s)").unwrap(), Time::Seconds(0.0));
+
+    non_negative_test::<Length>("calc(NaN * 1px)", Some("0"));
+    non_negative_test::<Length>("calc(NaN * 1em)", Some("0"));
+    non_negative_test::<LengthPercentage>("calc(NaN * 1px)", Some("0"));
+    non_negative_test::<LengthPercentage>("calc(NaN * 1%)", Some("0%"));
+    non_negative_test::<Percentage>("calc(NaN * 1%)", Some("0%"));
+    non_negative_test::<CSSNumber>("calc(NaN)", Some("0"));
+    non_negative_test::<Angle>("calc(NaN * 1deg)", Some("0deg"));
+    non_negative_test::<Time>("calc(NaN * 1s)", Some("0s"));
+
+    // Other CSS value types in declarations: percentage, number, angle, time, SVG unitless, shorthands, colors.
+    minify_test(".a { margin-left: calc(NaN * 1%) }", ".a{margin-left:0%}");
+    minify_test(".a { width: calc(NaN * 1%) }", ".a{width:0%}");
+    minify_test(".a { margin-left: calc(NaN * 1rem) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: calc(NaN * 1vw) }", ".a{margin-left:0}");
+    minify_test(".a { margin: calc(NaN * 1px) calc(NaN * 1em) }", ".a{margin:0}");
+    minify_test(".a { stroke-dashoffset: calc(NaN * 1px) }", ".a{stroke-dashoffset:0}");
+    minify_test(".a { opacity: calc(NaN) }", ".a{opacity:0}");
+    minify_test(".a { opacity: calc(NaN * 1%) }", ".a{opacity:0}");
+    minify_test(".a { scale: calc(NaN) }", ".a{scale:0}");
+    minify_test(".a { flex-grow: calc(NaN) }", ".a{flex-grow:0}");
+    minify_test(".a { aspect-ratio: calc(NaN) / 2 }", ".a{aspect-ratio:0/2}");
+    minify_test(".a { rotate: calc(NaN * 1deg) }", ".a{rotate:0deg}");
+    minify_test(".a { rotate: calc(NaN * 1rad) }", ".a{rotate:0deg}");
+    minify_test(".a { rotate: calc(NaN * 1turn) }", ".a{rotate:0deg}");
+    minify_test(".a { transform: rotate(calc(NaN * 1deg)) }", ".a{transform:rotate(0)}");
+    minify_test(".a { transition-delay: calc(NaN * 1s) }", ".a{transition-delay:0s}");
+    minify_test(".a { transition-delay: calc(NaN * 1ms) }", ".a{transition-delay:0s}");
+    minify_test(
+      ".a { transition-duration: calc(NaN * 1s) }",
+      ".a{transition-duration:0s}",
+    );
+    minify_test(".a { color: rgb(calc(NaN) 0 0) }", ".a{color:#000}");
+    minify_test(".a { color: color(srgb calc(NaN) 0 0) }", ".a{color:color(srgb 0 0 0)}");
+    minify_test(".a { color: color(srgb none 0 0) }", ".a{color:color(srgb none 0 0)}");
+    minify_test(
+      ".a { color: color(from red srgb calc(r * NaN) g b) }",
+      ".a{color:color(srgb 0 0 0)}",
+    );
+
+    // CSS Values 4 §10.9.1: NaN in intermediate sub-expressions propagates NaN rather than censoring early.
+    minify_test(".a { margin-left: calc(10px + NaN * 1px) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: calc(10px + calc(NaN * 1px)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: calc(10px - calc(NaN * 1px)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: calc(1em + calc(NaN * 1px)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: calc(100% + calc(NaN * 1px)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: calc(10px + calc(NaN * 1%)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: calc(50% + calc(NaN * 1%)) }", ".a{margin-left:0%}");
+    minify_test(".a { margin-left: calc((1em + 2px) * NaN) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: calc(min(1em, 2px) * NaN) }", ".a{margin-left:0}");
+    minify_test(
+      ".a { margin-left: calc(min(1em, 2px) * 0 * infinity) }",
+      ".a{margin-left:0}",
+    );
+    minify_test(".a { margin-left: calc(10px / NaN) }", ".a{margin-left:0}");
+
+    // min(), max(), and clamp() propagate NaN if any argument is NaN.
+    minify_test(".a { margin-left: max(10px, calc(NaN * 1px)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: min(10px, calc(NaN * 1px)) }", ".a{margin-left:0}");
+    minify_test(
+      ".a { margin-left: min(1em, 10px, calc(NaN * 1px)) }",
+      ".a{margin-left:0}",
+    );
+    minify_test(
+      ".a { margin-left: clamp(10px, calc(NaN * 1px), 20px) }",
+      ".a{margin-left:0}",
+    );
+    minify_test(
+      ".a { margin-left: clamp(calc(NaN * 1px), 15px, 20px) }",
+      ".a{margin-left:0}",
+    );
+    minify_test(
+      ".a { margin-left: clamp(10px, 15px, calc(NaN * 1px)) }",
+      ".a{margin-left:0}",
+    );
+    minify_test(
+      ".a { margin-left: calc(10px + max(0px, calc(NaN * 1px))) }",
+      ".a{margin-left:0}",
+    );
+    minify_test(".a { opacity: max(0.5, NaN) }", ".a{opacity:0}");
+    minify_test(".a { opacity: clamp(0.2, NaN, 0.8) }", ".a{opacity:0}");
+    minify_test(".a { scale: calc(1 + max(0, NaN)) }", ".a{scale:0}");
+
+    // Arithmetic and math functions producing NaN.
+    minify_test(".a { margin-left: calc(0 * infinity * 1px) }", ".a{margin-left:0}");
+    minify_test(
+      ".a { margin-left: calc((infinity - infinity) * 1px) }",
+      ".a{margin-left:0}",
+    );
+    minify_test(
+      ".a { margin-left: calc(infinity * 1px - infinity * 1px) }",
+      ".a{margin-left:0}",
+    );
+    minify_test(".a { margin-left: calc(1px * sqrt(-1)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: calc(1px * log(-1)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: calc(1px * rem(1, 0)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: calc(1px * mod(1, 0)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: calc(1px * round(1, 0)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: rem(10px, 0px) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: rem(1em, calc(NaN * 1px)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: mod(10px, 0px) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: mod(1em, calc(NaN * 1px)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: round(10px, 0px) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: round(1em, calc(NaN * 1px)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: hypot(10px, calc(NaN * 1px)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: hypot(1em, calc(NaN * 1px)) }", ".a{margin-left:0}");
+    minify_test(".a { margin-left: abs(calc(NaN * 1px)) }", ".a{margin-left:0}");
+    minify_test(".a { width: abs(calc(NaN * 1%)) }", ".a{width:0%}");
+    minify_test(".a { scale: sign(NaN) }", ".a{scale:0}");
+    minify_test(".a { scale: sign(calc(NaN)) }", ".a{scale:0}");
+    minify_test(
+      ".a { margin-left: calc(10px + 5px * sign(calc(NaN * 1px))) }",
+      ".a{margin-left:0}",
+    );
+    minify_test(
+      ".a { margin-left: calc(10px + 5px * sign(calc(NaN * 1%))) }",
+      ".a{margin-left:0}",
+    );
+
+    // Type mismatches remain invalid rather than censoring to a valid zero dimension.
+    assert!(Length::parse_string("calc(NaN)").is_err());
+    assert!(LengthPercentage::parse_string("calc(NaN)").is_err());
+    assert!(Percentage::parse_string("calc(NaN)").is_err());
+    assert!(Angle::parse_string("calc(NaN)").is_err());
+    assert!(Time::parse_string("calc(NaN)").is_err());
+    minify_test(".a { width: calc(1px + NaN) }", ".a{width:calc(1px + NaN)}");
+
+    // IEEE 754 hypot(infinity, NaN) is +infinity, not NaN.
+    assert_ne!(
+      Length::parse_string("hypot(calc(infinity * 1px), calc(NaN * 1px))").unwrap(),
+      Length::px(0.0)
+    );
+    minify_test(
+      ".a { margin-left: hypot(calc(infinity * 1em), calc(NaN * 1px)) }",
+      ".a{margin-left:hypot(3.40282e38em,(NaN * 1px))}",
+    );
+
+    // Direct AST serialization safety net never emits dtoa's raw 5.10424e38 representation for NaN.
+    assert_eq!(
+      Length::px(f32::NAN).to_css_string(PrinterOptions::default()).unwrap(),
+      "0"
+    );
+    assert_eq!(
+      Percentage(f32::NAN).to_css_string(PrinterOptions::default()).unwrap(),
+      "0%"
+    );
+    assert_eq!(
+      Angle::Deg(f32::NAN).to_css_string(PrinterOptions::default()).unwrap(),
+      "0deg"
+    );
+    assert_eq!(
+      Time::Seconds(f32::NAN).to_css_string(PrinterOptions::default()).unwrap(),
+      "0s"
+    );
+    assert_eq!((f32::NAN).to_css_string(PrinterOptions::default()).unwrap(), "0");
+    assert_eq!(
+      crate::values::resolution::Resolution::Dpi(f32::NAN)
+        .to_css_string(PrinterOptions::default())
+        .unwrap(),
+      "0dpi"
+    );
+  }
+
+  #[test]
   fn test_trig() {
     minify_test(".foo { width: calc(2px * pi); }", ".foo{width:6.28319px}");
     minify_test(".foo { width: calc(2px / pi); }", ".foo{width:.63662px}");
@@ -27997,7 +28215,7 @@ mod tests {
       },
       IndexMap::new(),
       Default::default(),
-      false
+      false,
     );
 
     css_modules_test(
@@ -28026,7 +28244,7 @@ mod tests {
       },
       IndexMap::new(),
       Default::default(),
-      false
+      false,
     );
 
     css_modules_test(

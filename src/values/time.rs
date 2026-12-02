@@ -68,7 +68,12 @@ impl<'i> ParseNumeric<'i> for Time {
     range: NumericRange,
   ) -> Result<Self, ParseError<'i, ParserError<'i>>> {
     match input.try_parse(Calc::<Self>::parse) {
-      Ok(Calc::Value(v)) => return Ok(v.map(|value| range.clamp(value))),
+      Ok(Calc::Value(v)) => {
+        if v.sign().is_nan() {
+          return Ok(Time::Seconds(0.0));
+        }
+        return Ok(v.map(|value| range.clamp(value)));
+      }
       // Time is always compatible, so they will always compute to a value.
       Ok(_) => return Err(input.new_custom_error(ParserError::InvalidValue)),
       _ => {}
@@ -113,7 +118,9 @@ impl ToCss for Time {
     // anything smaller is longer
     match self {
       Time::Seconds(s) => {
-        if *s > 0.0 && *s < 0.1 {
+        if s.is_nan() {
+          dest.write_str(if dest.in_calc { "(NaN * 1s)" } else { "0s" })
+        } else if *s > 0.0 && *s < 0.1 {
           (*s * 1000.0).to_css(dest)?;
           dest.write_str("ms")
         } else {
@@ -122,7 +129,9 @@ impl ToCss for Time {
         }
       }
       Time::Milliseconds(ms) => {
-        if *ms == 0.0 || *ms >= 100.0 {
+        if ms.is_nan() {
+          dest.write_str(if dest.in_calc { "(NaN * 1ms)" } else { "0s" })
+        } else if *ms == 0.0 || *ms >= 100.0 {
           (*ms / 1000.0).to_css(dest)?;
           dest.write_str("s")
         } else {

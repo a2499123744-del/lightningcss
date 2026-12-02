@@ -70,7 +70,12 @@ impl Angle {
     range: NumericRange,
   ) -> Result<Self, ParseError<'i, ParserError<'i>>> {
     match input.try_parse(Calc::<Self>::parse) {
-      Ok(Calc::Value(v)) => return Ok(v.map(|value| range.clamp(value))),
+      Ok(Calc::Value(v)) => {
+        if v.sign().is_nan() {
+          return Ok(Angle::zero());
+        }
+        return Ok(v.map(|value| range.clamp(value)));
+      }
       // Angles are always compatible, so they will always compute to a value.
       Ok(_) => return Err(input.new_custom_error(ParserError::InvalidValue)),
       _ => {}

@@ -204,6 +204,12 @@ macro_rules! define_length_units {
     impl TryAdd<LengthValue> for LengthValue {
       fn try_add(&self, other: &LengthValue) -> Option<LengthValue> {
         use LengthValue::*;
+        if self.sign().is_nan() {
+          return Some(self.clone());
+        }
+        if other.sign().is_nan() {
+          return Some(other.clone());
+        }
         match (self, other) {
           $(
             ($name(a), $name(b)) => Some($name(a + b)),
@@ -490,7 +496,7 @@ impl ToCss for LengthValue {
 
     // The unit can be omitted if the value is zero, except inside calc()
     // expressions, where unitless numbers won't be parsed as dimensions.
-    if !dest.in_calc && value == 0.0 {
+    if !dest.in_calc && (value == 0.0 || value.is_nan()) {
       return dest.write_char('0');
     }
 
@@ -515,6 +521,21 @@ where
   W: std::fmt::Write,
 {
   use cssparser::ToCss;
+  if value.is_nan() {
+    if dest.in_calc {
+      dest.write_str("(NaN * 1")?;
+      serialize_identifier(unit, dest)?;
+      return dest.write_char(')');
+    }
+    let token = Token::Dimension {
+      has_sign: false,
+      value: 0.0,
+      int_value: Some(0),
+      unit: CowRcStr::from(unit),
+    };
+    token.to_css(dest)?;
+    return Ok(());
+  }
   let int_value = if value.fract() == 0.0 { Some(value as i32) } else { None };
   let token = Token::Dimension {
     has_sign: value < 0.0,
@@ -588,13 +609,16 @@ impl<'i> ParseNumeric<'i> for Length {
     input: &mut Parser<'i, 't>,
     range: NumericRange,
   ) -> Result<Self, ParseError<'i, ParserError<'i>>> {
-    match input.try_parse(Calc::parse) {
+    match input.try_parse(Calc::<Self>::parse) {
       Ok(Calc::Value(v)) => {
-        if range == NumericRange::All {
-          return Ok(*v);
+        if v.try_sign().map_or(false, |s| s.is_nan()) {
+          return Ok(Length::zero());
         }
         if let Some(value) = v.try_map(|value| range.clamp(value)) {
           return Ok(value);
+        }
+        if range == NumericRange::All {
+          return Ok(*v);
         }
         return Ok(Length::Calc(Box::new(Calc::Function(Box::new(MathFunction::Calc(
           Calc::Value(v),

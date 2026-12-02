@@ -54,6 +54,9 @@ impl ToCss for Percentage {
     W: std::fmt::Write,
   {
     use cssparser::ToCss;
+    if self.0.is_nan() {
+      return dest.write_str(if dest.in_calc { "(NaN * 1%)" } else { "0%" });
+    }
     let v = self.0 * 100.0;
     let int_value = if (v).fract() == 0.0 { Some(v as i32) } else { None };
     let percent = Token::Percentage {
@@ -262,13 +265,22 @@ impl<
     input: &mut Parser<'i, 't>,
     range: NumericRange,
   ) -> Result<Self, ParseError<'i, ParserError<'i>>> {
-    match input.try_parse(Calc::parse) {
+    match input.try_parse(Calc::<Self>::parse) {
       Ok(Calc::Value(v)) => {
-        if range == NumericRange::All {
-          return Ok(*v);
+        match &*v {
+          DimensionPercentage::Percentage(Percentage(value)) if value.is_nan() => {
+            return Ok(DimensionPercentage::Percentage(Percentage(0.0)));
+          }
+          DimensionPercentage::Dimension(d) if d.try_sign().map_or(false, |s| s.is_nan()) => {
+            return Ok(DimensionPercentage::zero());
+          }
+          _ => {}
         }
         if let Some(value) = v.try_map(|value| range.clamp(value)) {
           return Ok(value);
+        }
+        if range == NumericRange::All {
+          return Ok(*v);
         }
         if matches!(&*v, DimensionPercentage::Percentage(Percentage(value)) if *value >= 0.0) {
           return Ok(*v);
@@ -366,6 +378,16 @@ impl<D: TryAdd<D> + Clone + Zero + TrySign + std::fmt::Debug> DimensionPercentag
       }
       (DimensionPercentage::Percentage(a), DimensionPercentage::Percentage(b)) => {
         Some(DimensionPercentage::Percentage(Percentage(a.0 + b.0)))
+      }
+      (DimensionPercentage::Dimension(a), DimensionPercentage::Percentage(_))
+        if a.try_sign().map_or(false, |s| s.is_nan()) =>
+      {
+        Some(DimensionPercentage::Dimension(a.clone()))
+      }
+      (DimensionPercentage::Percentage(_), DimensionPercentage::Dimension(b))
+        if b.try_sign().map_or(false, |s| s.is_nan()) =>
+      {
+        Some(DimensionPercentage::Dimension(b.clone()))
       }
       (DimensionPercentage::Calc(a), other) => match &**a {
         Calc::Value(v) => v.add_recursive(other),

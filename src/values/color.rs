@@ -866,10 +866,15 @@ impl<'i> ColorParser<'i> for RelativeComponentParser {
             _ => unreachable!(),
           })
       }) {
-        Ok(Calc::Value(v)) => Ok(AngleOrNumber::Angle {
-          degrees: v.to_degrees(),
+        Ok(Calc::Value(v)) => {
+          let degrees = v.to_degrees();
+          Ok(AngleOrNumber::Angle {
+            degrees: if degrees.is_nan() { 0.0 } else { degrees },
+          })
+        }
+        Ok(Calc::Number(v)) => Ok(AngleOrNumber::Number {
+          value: if v.is_nan() { 0.0 } else { v },
         }),
-        Ok(Calc::Number(v)) => Ok(AngleOrNumber::Number { value: v }),
         _ => Err(input.new_custom_error(ParserError::InvalidValue)),
       }
     }) {
@@ -884,11 +889,11 @@ impl<'i> ColorParser<'i> for RelativeComponentParser {
       return Ok(value);
     }
 
-    match Calc::parse_with(input, &|ident| {
+    match Calc::<CSSNumber>::parse_with(input, &|ident| {
       self.get_ident(ident, ChannelType::Number).map(|(v, _)| Calc::Number(v))
     }) {
-      Ok(Calc::Value(v)) => Ok(*v),
-      Ok(Calc::Number(n)) => Ok(n),
+      Ok(Calc::Value(v)) => Ok(if v.is_nan() { 0.0 } else { *v }),
+      Ok(Calc::Number(n)) => Ok(if n.is_nan() { 0.0 } else { n }),
       _ => Err(input.new_error_for_next_token()),
     }
   }
@@ -904,7 +909,7 @@ impl<'i> ColorParser<'i> for RelativeComponentParser {
           .get_ident(ident, ChannelType::Percentage)
           .map(|(v, _)| Calc::Value(Box::new(Percentage(v))))
       }) {
-        Ok(Calc::Value(v)) => Ok(*v),
+        Ok(Calc::Value(v)) => Ok(Percentage(if v.0.is_nan() { 0.0 } else { v.0 })),
         _ => Err(input.new_custom_error(ParserError::InvalidValue)),
       }
     }) {
@@ -938,8 +943,12 @@ impl<'i> ColorParser<'i> for RelativeComponentParser {
             _ => unreachable!(),
           })
       }) {
-        Ok(Calc::Value(v)) => Ok(NumberOrPercentage::Percentage { unit_value: v.0 }),
-        Ok(Calc::Number(v)) => Ok(NumberOrPercentage::Number { value: v }),
+        Ok(Calc::Value(v)) => Ok(NumberOrPercentage::Percentage {
+          unit_value: if v.0.is_nan() { 0.0 } else { v.0 },
+        }),
+        Ok(Calc::Number(v)) => Ok(NumberOrPercentage::Number {
+          value: if v.is_nan() { 0.0 } else { v },
+        }),
         _ => Err(input.new_custom_error(ParserError::InvalidValue)),
       }
     }) {
